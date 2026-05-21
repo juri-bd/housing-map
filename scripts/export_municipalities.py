@@ -1,11 +1,12 @@
 from pathlib import Path
+import math
 import geopandas as gpd
 
-from backend.app.cbs_loader import get_value
-from backend.app.factors.income import (
-    INCOME_PER_RESIDENT,
-    normalize_income
-)
+from backend.app.cbs_loader import load_observations
+from backend.app.factors.income import INCOME_PER_RESIDENT, normalize_income
+from backend.app.factors.affordability import calculate_affordability_ratio
+from backend.app.data.manual_income_overrides import MANUAL_INCOME_OVERRIDES
+
 
 ROOT_DIR = Path(__file__).parents[1]
 
@@ -28,68 +29,138 @@ EXPORT_PATH = (
 
 EXPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-# Load municipality geometry
-gdf = gpd.read_file(
-    GPKG_PATH,
-    layer="gemeenten"
+
+def to_float(value):
+    if value is None:
+        return None
+
+    try:
+        value = float(str(value).replace(",", "."))
+    except ValueError:
+        return None
+
+    if math.isnan(value):
+        return None
+
+    if value < 0:
+        return None
+
+    return value
+
+
+def build_income_lookup():
+    observations = load_observations()
+
+    income_rows = observations[
+        observations["Measure"] == INCOME_PER_RESIDENT
+    ]
+
+    lookup = {}
+
+    for _, row in income_rows.iterrows():
+        area_code = row["WijkenEnBuurten"]
+        income = to_float(row["Value"])
+        lookup[area_code] = income
+
+    for code, value in MANUAL_INCOME_OVERRIDES.items():
+        if value is not None:
+            lookup[code] = to_float(value)
+
+    return lookup
+
+
+income_lookup = build_income_lookup()
+
+gdf = gpd.read_file(GPKG_PATH, layer="gemeenten")
+gdf = gdf[gdf["gemeentecode"] != "GM0998"].copy()
+
+gdf["income"] = gdf["gemeentecode"].map(income_lookup)
+gdf["income_missing"] = gdf["income"].isna()
+
+gdf["housing_value"] = gdf["gemiddelde_woningwaarde"].apply(to_float)
+gdf["housing_value_missing"] = gdf["housing_value"].isna()
+
+gdf["income_score"] = gdf["income"].apply(normalize_income)
+
+gdf["affordability_ratio"] = gdf.apply(
+    lambda row: calculate_affordability_ratio(
+        row["income"],
+        row["housing_value"]
+    ),
+    axis=1
 )
 
-# Remove buitenland
-gdf = gdf[
-    gdf["gemeentecode"] != "GM0998"
-].copy()
+ratio_min = gdf["affordability_ratio"].min()
+ratio_max = gdf["affordability_ratio"].max()
 
-# Load income values from CBS StatLine
-gdf["income"] = gdf["gemeentecode"].apply(
-    lambda code: get_value(code, INCOME_PER_RESIDENT)
+gdf["affordability_score"] = (
+    100
+    * (ratio_max - gdf["affordability_ratio"])
+    / (ratio_max - ratio_min)
 )
 
-# Convert "35,6" -> 35.6
-gdf["income"] = gdf["income"].apply(
-    lambda v: float(str(v).replace(",", "."))
-    if v is not None else None
+gdf["final_score"] = (
+    gdf["income_score"] * 0.5
+    + gdf["affordability_score"] * 0.5
 )
 
-# Create normalized score
-gdf["income_score"] = gdf["income"].apply(
-    normalize_income
-)
-
-# Simplify geometry for browser performance
 gdf["geometry"] = gdf.geometry.simplify(
-    tolerance=25,
+    tolerance=10,
     preserve_topology=True
 )
 
-# Convert Dutch CRS -> standard web map CRS
+gdf["is_water_area"] = gdf["water"] == "JA"
+
 gdf = gdf.to_crs(epsg=4326)
 
-# Keep only needed columns
 gdf = gdf[
     [
         "gemeentecode",
         "gemeentenaam",
         "income",
+        "income_missing",
+        "housing_value",
+        "housing_value_missing",
         "income_score",
+        "affordability_ratio",
+        "affordability_score",
+        "final_score",
         "geometry",
+        "is_water_area",
     ]
 ]
 
-# Export optimized GeoJSON
-gdf.to_file(
-    EXPORT_PATH,
-    driver="GeoJSON"
-)
+gdf.to_file(EXPORT_PATH, driver="GeoJSON")
 
 print(f"Exported to: {EXPORT_PATH}")
 
+print("\nMissing income municipalities:")
+print(gdf[gdf["income_missing"]][[
+    "gemeentecode",
+    "gemeentenaam",
+]])
+
+print("\nMissing housing value municipalities:")
+print(gdf[gdf["housing_value_missing"]][[
+    "gemeentecode",
+    "gemeentenaam",
+]])
+
+print("\nPreview:")
 print(gdf[[
     "gemeentecode",
     "gemeentenaam",
     "income",
-    "income_score"
+    "housing_value",
+    "income_score",
+    "affordability_ratio",
+    "affordability_score",
+    "final_score",
 ]].head(20))
 
-print("Score min:", gdf["income_score"].min())
-print("Score max:", gdf["income_score"].max())
-print("Missing scores:", gdf["income_score"].isna().sum())
+print("Final score min:", gdf["final_score"].min())
+print("Final score max:", gdf["final_score"].max())
+print("Missing final scores:", gdf["final_score"].isna().sum())
+print("Affordability ratio min:", gdf["affordability_ratio"].min())
+print("Affordability ratio max:", gdf["affordability_ratio"].max())
+print("Missing affordability ratios:", gdf["affordability_ratio"].isna().sum())
