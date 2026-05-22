@@ -1,9 +1,37 @@
-const map = L.map('map').setView([52.2, 5.3], 8);
+const map = L.map("map").setView([52.2, 5.3], 8);
 
-L.tileLayer('https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png', {
+let scoreGridLayer = null;
+
+const canvasRenderer = L.canvas();
+
+const factorWeights = {
+  income_score: 25,
+  affordability_score: 45,
+  amenities_score: 30
+};
+
+L.tileLayer("https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png", {
   maxZoom: 20,
-  attribution: '&copy; OpenStreetMap contributors &copy; Stadia Maps'
+  attribution: "&copy; OpenStreetMap contributors &copy; Stadia Maps"
 }).addTo(map);
+
+function calculateWeightedScore(properties) {
+  let total = 0;
+  let totalWeight = 0;
+
+  for (const [factor, weight] of Object.entries(factorWeights)) {
+    const value = Number(properties[factor]);
+
+    if (weight > 0 && Number.isFinite(value)) {
+      total += value * weight;
+      totalWeight += weight;
+    }
+  }
+
+  if (totalWeight === 0) return null;
+
+  return total / totalWeight;
+}
 
 function blueScale(value, min, max) {
   value = Number(value);
@@ -25,63 +53,80 @@ function blueScale(value, min, max) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function formatNumber(value, decimals = 1) {
-  value = Number(value);
+function updateMapColors() {
+  if (!scoreGridLayer) return;
 
-  if (!Number.isFinite(value)) {
-    return "No data";
-  }
+  scoreGridLayer.eachLayer(layer => {
+    const score = calculateWeightedScore(layer.options.data);
 
-  return value.toFixed(decimals);
+    layer.setStyle({
+      fillColor: blueScale(score, 0, 100)
+    });
+  });
 }
 
-async function loadMunicipalities() {
-  const response = await fetch("data/municipalities_2024.geojson");
-  const geojson = await response.json();
+function setupControls() {
+  const controls = [
+    ["incomeToggle", "incomeWeight", "incomeWeightValue", "income_score"],
+    ["affordabilityToggle", "affordabilityWeight", "affordabilityWeightValue", "affordability_score"],
+    ["amenitiesToggle", "amenitiesWeight", "amenitiesWeightValue", "amenities_score"]
+  ];
 
-  const scores = geojson.features
-    .map(feature => feature.properties.final_score)
-    .filter(score => score !== null && score !== undefined && !isNaN(score));
+  controls.forEach(([buttonId, sliderId, labelId, factor]) => {
+    const button = document.getElementById(buttonId);
+    const slider = document.getElementById(sliderId);
+    const label = document.getElementById(labelId);
 
-  const minScore = Math.min(...scores);
-  const maxScore = Math.max(...scores);
+    button.addEventListener("mousedown", () => {
+      const isActive = button.dataset.active === "true";
+      button.dataset.active = String(!isActive);
 
-  const municipalityLayer = L.geoJSON(geojson, {
-    style: function (feature) {
-      const score = feature.properties.final_score;
-      const isWaterArea = feature.properties.is_water_area;
+      factorWeights[factor] = !isActive ? Number(slider.value) : 0;
 
-      return {
-        color: isWaterArea ? "transparent" : "#bfbfbf",
-        weight: isWaterArea ? 0 : 0.3,
-        fillColor: isWaterArea ? "transparent" : blueScale(score, minScore, maxScore),
-        fillOpacity: isWaterArea ? 0 : 1
-      };
-    },
+      updateMapColors();
+    });
 
-    onEachFeature: function (feature, layer) {
-      const name = feature.properties.gemeentenaam;
-      const code = feature.properties.gemeentecode;
+    slider.addEventListener("input", () => {
+      label.textContent = slider.value;
 
-      const income = feature.properties.income;
-      const housingValue = feature.properties.housing_value;
-      const affordabilityRatio = feature.properties.affordability_ratio;
-      const incomeScore = feature.properties.income_score;
-      const finalScore = feature.properties.final_score;
-
-      layer.bindPopup(`
-        <strong>${name}</strong><br>
-        Code: ${code}<br>
-        Income: &euro;${formatNumber(income)}k<br>
-        Housing value: &euro;${formatNumber(housingValue)}k<br>
-        Affordability ratio: ${formatNumber(affordabilityRatio)}x<br>
-        Income score: ${formatNumber(incomeScore)}<br>
-        Final score: ${formatNumber(finalScore)}
-      `);
-    }
-  }).addTo(map);
-
-  map.fitBounds(municipalityLayer.getBounds());
+      if (button.dataset.active === "true") {
+        factorWeights[factor] = Number(slider.value);
+        updateMapColors();
+      }
+    });
+  });
 }
 
-loadMunicipalities();
+async function loadScoreGrid() {
+  const response = await fetch("data/score_grid_2024.json");
+  const grid = await response.json();
+
+  console.log("Grid points loaded:", grid.length);
+
+  scoreGridLayer = L.layerGroup().addTo(map);
+
+  grid.forEach(point => {
+    const score = calculateWeightedScore(point);
+
+    const circle = L.circle([point.lat, point.lng], {
+      renderer: canvasRenderer,
+      radius: 250,
+      stroke: false,
+      fillColor: blueScale(score, 0, 100),
+      fillOpacity: 0.55,
+      interactive: false
+    });
+
+    circle.options.data = point;
+    circle.addTo(scoreGridLayer);
+  });
+
+  const bounds = L.latLngBounds(
+    grid.map(point => [point.lat, point.lng])
+  );
+
+  map.fitBounds(bounds);
+}
+
+setupControls();
+loadScoreGrid();

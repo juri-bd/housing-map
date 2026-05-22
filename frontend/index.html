@@ -12,11 +12,43 @@
 </head>
 
 <body>
+
+  <div id="factor-menu">
+    <div id="factor-button">$</div>
+
+    <div id="factor-icons">
+      <div class="factor-item">
+        <button class="factor-icon" id="incomeToggle" data-active="true">€</button>
+        <div class="factor-slider">
+          <span>Income</span>
+          <input type="range" id="incomeWeight" min="0" max="100" value="25">
+          <b id="incomeWeightValue">25</b>
+        </div>
+      </div>
+
+      <div class="factor-item">
+        <button class="factor-icon" id="affordabilityToggle" data-active="true">⌂</button>
+        <div class="factor-slider">
+          <span>Affordability</span>
+          <input type="range" id="affordabilityWeight" min="0" max="100" value="45">
+          <b id="affordabilityWeightValue">45</b>
+        </div>
+      </div>
+
+      <div class="factor-item">
+        <button class="factor-icon" id="amenitiesToggle" data-active="true">+</button>
+        <div class="factor-slider">
+          <span>Amenities</span>
+          <input type="range" id="amenitiesWeight" min="0" max="100" value="30">
+          <b id="amenitiesWeightValue">30</b>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="map"></div>
 
   <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet.heat/dist/leaflet-heat.js"></script>
-  <script src="heatmap.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
